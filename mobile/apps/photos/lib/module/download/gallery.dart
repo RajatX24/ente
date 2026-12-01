@@ -4,6 +4,7 @@ import "package:flutter/foundation.dart";
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as file_path;
 import "package:photo_manager/photo_manager.dart";
+import "package:photos/core/configuration.dart";
 import "package:photos/core/event_bus.dart";
 import "package:photos/db/device_files_db.dart";
 import "package:photos/db/files_db.dart";
@@ -16,9 +17,11 @@ import "package:photos/module/download/file.dart";
 import "package:photos/module/download/manager.dart";
 import "package:photos/services/ignored_files_service.dart";
 import "package:photos/services/sync/local_sync_service.dart";
+import "package:photos/src/rust/api/video_date_api.dart";
 import "package:photos/utils/apple_photos_errors.dart";
 import "package:photos/utils/device_storage_error.dart";
 import "package:photos/utils/gallery_save_title.dart";
+import "package:uuid/uuid.dart";
 
 final _logger = Logger("file_download_util");
 final _galleryDownloadsInProgress = <int, Future<void>>{};
@@ -50,6 +53,31 @@ DateTime? _captureDate(EnteFile file) {
   return captureTime != 0
       ? DateTime.fromMicrosecondsSinceEpoch(captureTime)
       : null;
+}
+
+Future<void> _deleteQuietly(File file) async {
+  try {
+    await file.delete();
+  } catch (_) {}
+}
+
+Future<File?> _copyWithCaptureDate(EnteFile file, File video) async {
+  final captureDate = _captureDate(file);
+  if (!Platform.isAndroid || captureDate == null) return null;
+  final copyPath =
+      "${Configuration.instance.getTempDirectory()}"
+      "${const Uuid().v4()}${file_path.extension(video.path)}";
+  try {
+    final copied = await copyVideoWithCreationDate(
+      sourcePath: video.path,
+      destinationPath: copyPath,
+      createdAtMicros: captureDate.microsecondsSinceEpoch,
+    );
+    return copied ? File(copyPath) : null;
+  } catch (e, s) {
+    _logger.warning("Failed to write capture date into video", e, s);
+    return null;
+  }
 }
 
 Future<String?> getExistingLocalFolderNameForDownloadSkipToast(
@@ -112,6 +140,7 @@ Future<void> _downloadToGallery(
   required bool forceResumableDownload,
   required bool persistToFilesDB,
 }) async {
+  File? datedVideo;
   try {
     final FileType type = file.fileType;
     final bool downloadLivePhotoOnDroid =
@@ -126,6 +155,9 @@ Future<void> _downloadToGallery(
     }
     final galleryTitle = _getGallerySaveTitle(file, fileToSave.path);
     final mediaStoreTitle = await getMediaStoreCompatibleTitle(galleryTitle);
+    if (type == FileType.video) {
+      datedVideo = await _copyWithCaptureDate(file, fileToSave);
+    }
     // Keep sync from seeing the saved asset before it is inserted into FilesDB.
     // https://github.com/ente/ente/issues/4296
     await LocalSyncService.instance.getLock().synchronized(() async {
@@ -137,9 +169,9 @@ Future<void> _downloadToGallery(
         );
       } else if (type == FileType.video) {
         savedAsset = await PhotoManager.editor.saveVideo(
-          fileToSave,
+          datedVideo ?? fileToSave,
           title: mediaStoreTitle,
-          creationDate: Platform.isIOS ? _captureDate(file) : null,
+          creationDate: _captureDate(file),
         );
       } else if (type == FileType.livePhoto) {
         final File? liveVideoFile = await getFileFromServer(
@@ -198,6 +230,7 @@ Future<void> _downloadToGallery(
     _logger.severe("Failed to save file", e, s);
     rethrow;
   } finally {
+    if (datedVideo != null) await _deleteQuietly(datedVideo);
     await PhotoManager.startChangeNotify();
     LocalSyncService.instance.checkAndSync().ignore();
   }

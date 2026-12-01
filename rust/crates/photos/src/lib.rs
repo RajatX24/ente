@@ -23,6 +23,7 @@ pub mod people;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod rewind;
 pub mod source;
+pub mod video_date;
 
 pub use motion_photo::{
     MotionPhotoError, VideoIndex, extract_motion_video_file_from_path,
