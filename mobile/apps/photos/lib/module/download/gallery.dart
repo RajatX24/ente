@@ -52,6 +52,25 @@ DateTime? _captureDate(EnteFile file) {
       : null;
 }
 
+/// Android's media scanner rescans a video once its bytes are written and
+/// resets DATE_TAKEN from the file's own metadata, clearing it when there is
+/// none (e.g. WhatsApp videos, which carry a 1970 placeholder). The gallery
+/// then falls back to the download time, so set the date again afterwards.
+Future<AssetEntity> _restoreAndroidVideoDate(
+  AssetEntity asset,
+  DateTime captureDate,
+) async {
+  try {
+    return await PhotoManager.editor.android.updateCreationDate(
+      entity: asset,
+      creationDate: captureDate,
+    );
+  } catch (e, s) {
+    _logger.warning("Failed to restore date of downloaded video", e, s);
+    return asset;
+  }
+}
+
 Future<String?> getExistingLocalFolderNameForDownloadSkipToast(
   EnteFile file,
 ) async {
@@ -136,11 +155,18 @@ Future<void> _downloadToGallery(
           title: mediaStoreTitle,
         );
       } else if (type == FileType.video) {
+        final captureDate = _captureDate(file);
         savedAsset = await PhotoManager.editor.saveVideo(
           fileToSave,
           title: mediaStoreTitle,
-          creationDate: _captureDate(file),
+          creationDate: captureDate,
         );
+        if (Platform.isAndroid && captureDate != null) {
+          savedAsset = await _restoreAndroidVideoDate(
+            savedAsset!,
+            captureDate,
+          );
+        }
       } else if (type == FileType.livePhoto) {
         final File? liveVideoFile = await getFileFromServer(
           file,
