@@ -4,6 +4,7 @@ import "package:flutter/foundation.dart";
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as file_path;
 import "package:photo_manager/photo_manager.dart";
+import "package:photos/core/configuration.dart";
 import "package:photos/core/event_bus.dart";
 import "package:photos/db/device_files_db.dart";
 import "package:photos/db/files_db.dart";
@@ -19,6 +20,8 @@ import "package:photos/services/sync/local_sync_service.dart";
 import "package:photos/utils/apple_photos_errors.dart";
 import "package:photos/utils/device_storage_error.dart";
 import "package:photos/utils/gallery_save_title.dart";
+import "package:photos/utils/mp4_creation_date.dart";
+import "package:uuid/uuid.dart";
 
 final _logger = Logger("file_download_util");
 final _galleryDownloadsInProgress = <int, Future<void>>{};
@@ -50,6 +53,50 @@ DateTime? _captureDate(EnteFile file) {
   return captureTime != 0
       ? DateTime.fromMicrosecondsSinceEpoch(captureTime)
       : null;
+}
+
+Future<AssetEntity> _saveVideo(EnteFile file, File video, String title) async {
+  final captureDate = _captureDate(file);
+  final datedCopy = Platform.isAndroid && captureDate != null
+      ? await _copyWithCaptureDate(video, captureDate)
+      : null;
+  try {
+    return await PhotoManager.editor.saveVideo(
+      datedCopy ?? video,
+      title: title,
+      creationDate: captureDate,
+    );
+  } finally {
+    if (datedCopy != null) await _deleteQuietly(datedCopy);
+  }
+}
+
+Future<void> _deleteQuietly(File file) async {
+  try {
+    await file.delete();
+  } catch (_) {}
+}
+
+/// Android's media scanner sets a video's DATE_TAKEN from the date inside the
+/// file once it is saved, discarding the date we pass, and apps cannot change
+/// it afterwards. Videos without an embedded date (WhatsApp's, for example)
+/// would then show up at the download time, so write the capture date into a
+/// copy of such videos. Returns null when the video needs no copy, or when
+/// making one fails, in which case the original is saved as is.
+Future<File?> _copyWithCaptureDate(File video, DateTime captureDate) async {
+  File? copy;
+  try {
+    if (!await isMp4CreationDateMissing(video)) return null;
+    copy = await video.copy(
+      "${Configuration.instance.getTempDirectory()}"
+      "${const Uuid().v4()}${file_path.extension(video.path)}",
+    );
+    if (await fillMissingMp4CreationDate(copy, captureDate)) return copy;
+  } catch (e, s) {
+    _logger.warning("Failed to write capture date into video", e, s);
+  }
+  if (copy != null) await _deleteQuietly(copy);
+  return null;
 }
 
 Future<String?> getExistingLocalFolderNameForDownloadSkipToast(
@@ -136,11 +183,7 @@ Future<void> _downloadToGallery(
           title: mediaStoreTitle,
         );
       } else if (type == FileType.video) {
-        savedAsset = await PhotoManager.editor.saveVideo(
-          fileToSave,
-          title: mediaStoreTitle,
-          creationDate: _captureDate(file),
-        );
+        savedAsset = await _saveVideo(file, fileToSave, mediaStoreTitle);
       } else if (type == FileType.livePhoto) {
         final File? liveVideoFile = await getFileFromServer(
           file,
