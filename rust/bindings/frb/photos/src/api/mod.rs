@@ -19,3 +19,4 @@ pub mod ocr_api;
 pub mod rewind_api;
 pub mod usearch_api;
 pub mod vecdb_api;
+pub mod video_date_api;

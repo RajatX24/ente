@@ -17,10 +17,10 @@ import "package:photos/module/download/file.dart";
 import "package:photos/module/download/manager.dart";
 import "package:photos/services/ignored_files_service.dart";
 import "package:photos/services/sync/local_sync_service.dart";
+import "package:photos/src/rust/api/video_date_api.dart";
 import "package:photos/utils/apple_photos_errors.dart";
 import "package:photos/utils/device_storage_error.dart";
 import "package:photos/utils/gallery_save_title.dart";
-import "package:photos/utils/mp4_creation_date.dart";
 import "package:uuid/uuid.dart";
 
 final _logger = Logger("file_download_util");
@@ -55,48 +55,29 @@ DateTime? _captureDate(EnteFile file) {
       : null;
 }
 
-Future<AssetEntity> _saveVideo(EnteFile file, File video, String title) async {
-  final captureDate = _captureDate(file);
-  final datedCopy = Platform.isAndroid && captureDate != null
-      ? await _copyWithCaptureDate(video, captureDate)
-      : null;
-  try {
-    return await PhotoManager.editor.saveVideo(
-      datedCopy ?? video,
-      title: title,
-      creationDate: captureDate,
-    );
-  } finally {
-    if (datedCopy != null) await _deleteQuietly(datedCopy);
-  }
-}
-
 Future<void> _deleteQuietly(File file) async {
   try {
     await file.delete();
   } catch (_) {}
 }
 
-/// Android's media scanner sets a video's DATE_TAKEN from the date inside the
-/// file once it is saved, discarding the date we pass, and apps cannot change
-/// it afterwards. Videos without an embedded date (WhatsApp's, for example)
-/// would then show up at the download time, so write the capture date into a
-/// copy of such videos. Returns null when the video needs no copy, or when
-/// making one fails, in which case the original is saved as is.
-Future<File?> _copyWithCaptureDate(File video, DateTime captureDate) async {
-  File? copy;
-  try {
-    if (!await isMp4CreationDateMissing(video)) return null;
-    copy = await video.copy(
+Future<File?> _copyWithCaptureDate(EnteFile file, File video) async {
+  final captureDate = _captureDate(file);
+  if (!Platform.isAndroid || captureDate == null) return null;
+  final copyPath =
       "${Configuration.instance.getTempDirectory()}"
-      "${const Uuid().v4()}${file_path.extension(video.path)}",
+      "${const Uuid().v4()}${file_path.extension(video.path)}";
+  try {
+    final copied = await copyVideoWithCreationDate(
+      sourcePath: video.path,
+      destinationPath: copyPath,
+      createdAtMicros: captureDate.microsecondsSinceEpoch,
     );
-    if (await fillMissingMp4CreationDate(copy, captureDate)) return copy;
+    return copied ? File(copyPath) : null;
   } catch (e, s) {
     _logger.warning("Failed to write capture date into video", e, s);
+    return null;
   }
-  if (copy != null) await _deleteQuietly(copy);
-  return null;
 }
 
 Future<String?> getExistingLocalFolderNameForDownloadSkipToast(
@@ -159,6 +140,7 @@ Future<void> _downloadToGallery(
   required bool forceResumableDownload,
   required bool persistToFilesDB,
 }) async {
+  File? datedVideo;
   try {
     final FileType type = file.fileType;
     final bool downloadLivePhotoOnDroid =
@@ -173,6 +155,9 @@ Future<void> _downloadToGallery(
     }
     final galleryTitle = _getGallerySaveTitle(file, fileToSave.path);
     final mediaStoreTitle = await getMediaStoreCompatibleTitle(galleryTitle);
+    if (type == FileType.video) {
+      datedVideo = await _copyWithCaptureDate(file, fileToSave);
+    }
     // Keep sync from seeing the saved asset before it is inserted into FilesDB.
     // https://github.com/ente/ente/issues/4296
     await LocalSyncService.instance.getLock().synchronized(() async {
@@ -183,7 +168,11 @@ Future<void> _downloadToGallery(
           title: mediaStoreTitle,
         );
       } else if (type == FileType.video) {
-        savedAsset = await _saveVideo(file, fileToSave, mediaStoreTitle);
+        savedAsset = await PhotoManager.editor.saveVideo(
+          datedVideo ?? fileToSave,
+          title: mediaStoreTitle,
+          creationDate: _captureDate(file),
+        );
       } else if (type == FileType.livePhoto) {
         final File? liveVideoFile = await getFileFromServer(
           file,
@@ -241,6 +230,7 @@ Future<void> _downloadToGallery(
     _logger.severe("Failed to save file", e, s);
     rethrow;
   } finally {
+    if (datedVideo != null) await _deleteQuietly(datedVideo);
     await PhotoManager.startChangeNotify();
     LocalSyncService.instance.checkAndSync().ignore();
   }
