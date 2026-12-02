@@ -42,6 +42,7 @@ import { splitByPredicate } from "ente-utils/array";
 import { includes } from "ente-utils/type-guards";
 import { t } from "i18next";
 import React, { useReducer } from "react";
+import { suppressSharedFilesSavedByUser } from "./media/media-files";
 
 export type GalleryBarMode =
     "albums" | "hidden-albums" | "archive-albums" | "people" | "links";
@@ -785,9 +786,15 @@ const deriveNormalCollectionSummaries = (
         });
     }
 
+    // Match the All timeline: a copy someone else made of a photo the user
+    // already owns is not counted again, nor picked as the cover.
     const allSectionFiles = uniqueFilesByID(
-        collectionFiles.filter(
-            (f) => !hiddenFileIDs.has(f.id) && !archivedFileIDs.has(f.id),
+        suppressSharedFilesSavedByUser(
+            collectionFiles.filter(
+                (f) => !hiddenFileIDs.has(f.id) && !archivedFileIDs.has(f.id),
+            ),
+            user.id,
+            undefined,
         ),
     );
 
