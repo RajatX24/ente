@@ -47,7 +47,10 @@ afterEach(() => {
 
 const runFrames = () => frames.splice(0).forEach((callback) => callback());
 
-const keyDown = (key: string, target?: { closest: () => unknown }) => {
+const keyDown = (
+    key: string,
+    target?: { closest: (selector: string) => unknown },
+) => {
     const event = {
         key,
         target: target ?? { closest: () => null },
@@ -114,6 +117,19 @@ describe("Escape on a cleanup screen", () => {
             dismiss,
         );
         expect(dismiss).not.toHaveBeenCalled();
+    });
+
+    test("dismisses the screen when a checkbox is focused", () => {
+        const dismiss = vi.fn();
+        const checkbox = {
+            closest: (selector: string) =>
+                selector.split(", ").includes("input") ? {} : null,
+        };
+        handleCleanupKeyDown(
+            keyDown("Escape", checkbox) as unknown as KeyboardEvent,
+            dismiss,
+        );
+        expect(dismiss).toHaveBeenCalledOnce();
     });
 
     test("does nothing if another handler already consumed the key", () => {

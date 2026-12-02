@@ -12,7 +12,9 @@ export const isGalleryShortcutBlocked = (event: KeyboardEvent) => {
     if (
         target &&
         "closest" in target &&
-        (target as Element).closest('input, textarea, [contenteditable="true"]')
+        (target as Element).closest(
+            'input:not([type="checkbox"]), textarea, [contenteditable="true"]',
+        )
     )
         return true;
     return Array.from(
