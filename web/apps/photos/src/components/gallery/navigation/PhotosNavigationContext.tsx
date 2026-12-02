@@ -30,6 +30,8 @@ export interface PhotosNavigationActions {
         options?: { shouldExitSearchMode?: boolean },
     ) => void;
     showCleanupView: (view: "large-files" | "duplicates") => void;
+    /** Close the Duplicates or Large files screen, if one is open. */
+    dismissCleanupView: () => void;
 }
 
 export const PhotosNavigationContext = createContext<
