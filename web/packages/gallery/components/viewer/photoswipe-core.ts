@@ -366,7 +366,10 @@ export class FileViewerPhotoSwipe<
             const files = delegate.getFiles();
             if (files == lastFiles || !files.length || !pswp.currSlide) return;
 
-            const currentIndex = pswp.currIndex;
+            // goTo moves relative to potentialIndex, which runs ahead of
+            // currIndex while a slide transition is animating. Anchoring on
+            // currIndex then can leave currIndex past the end of files.
+            const currentIndex = pswp.potentialIndex;
             const fileID = lastFiles[currentIndex]?.id;
             lastFiles = files;
 
@@ -375,13 +378,17 @@ export class FileViewerPhotoSwipe<
                     ? currentIndex
                     : files.findIndex(({ id }) => id == fileID);
 
-            slideBeforeFilesUpdate = pswp.currSlide;
+            const previousSlide = pswp.currSlide;
+            slideBeforeFilesUpdate = previousSlide;
+            // A non-animated goTo also settles any in-flight transition.
             pswp.goTo(
                 newIndex == -1
                     ? Math.min(currentIndex, files.length - 1)
                     : newIndex,
             );
-            if (pswp.currIndex == currentIndex) pswp.dispatch("change");
+            // The change handler clears this, so dispatch if goTo did not.
+            if (slideBeforeFilesUpdate == previousSlide)
+                pswp.dispatch("change");
         };
 
         const originalVideoFileIDs = new Set<number>();
