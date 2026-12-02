@@ -216,6 +216,8 @@ export const FileViewer: React.FC<FileViewerProps> = ({
     >(undefined);
     const handleCloseRef = useRef<() => void>(() => undefined);
     const browserBackStateRef = useRef<string | undefined>(undefined);
+    // Set when browser back closes the viewer, to skip the close animation.
+    const closedByBrowserBackRef = useRef(false);
 
     // This is the file from the last PhotoSwipe callback, not necessarily its current slide.
     const [activeAnnotatedFile, setActiveAnnotatedFile] = useState<
@@ -1700,7 +1702,9 @@ export const FileViewer: React.FC<FileViewerProps> = ({
 
             return () => {
                 log.debug(() => "Closing file viewer");
-                pswp.closeIfNeeded();
+                const animate = !closedByBrowserBackRef.current;
+                closedByBrowserBackRef.current = false;
+                pswp.closeIfNeeded({ animate });
             };
         } else {
             return undefined;
@@ -1744,6 +1748,7 @@ export const FileViewer: React.FC<FileViewerProps> = ({
         const handlePopState = () => {
             if (browserBackStateRef.current != stateMarker) return;
             browserBackStateRef.current = undefined;
+            closedByBrowserBackRef.current = true;
             handleCloseRef.current();
         };
 

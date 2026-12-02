@@ -1867,7 +1867,10 @@ export class FileViewerPhotoSwipe<
         pswp.init();
     }
 
-    closeIfNeeded() {
+    closeIfNeeded({ animate = true }: { animate?: boolean } = {}) {
+        // A mobile swipe-back has already animated the page away.
+        // Fading the viewer out again after that shows up as a flicker.
+        if (!animate) this.pswp.options.hideAnimationDuration = 0;
         // PhotoSwipe instances cannot be reused after destroy.
         this.pswp.close();
     }
