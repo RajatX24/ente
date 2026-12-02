@@ -2,6 +2,9 @@
     "name": "ente-new",
     "version": "0.0.0",
     "private": true,
+    "scripts": {
+        "test": "vitest --run"
+    },
     "dependencies": {
         "@hugeicons/core-free-icons": "4.4.0",
         "@hugeicons/react": "1.1.10",
@@ -18,6 +21,7 @@
     },
     "devDependencies": {
         "@types/react": "19.3.0",
-        "ente-build-config": "*"
+        "ente-build-config": "*",
+        "vitest": "5.1.0"
     }
 }

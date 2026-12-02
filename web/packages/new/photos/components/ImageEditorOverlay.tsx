@@ -57,6 +57,12 @@ import {
 } from "./ImageEditor.styles";
 
 import {
+    cropBoxToFractions,
+    moveCropBox,
+    resizeCropBox,
+    type CropRect,
+} from "./ImageEditor.crop";
+import {
     awaitLatestEditorRender,
     editorPreviewSize,
     renderEditorCanvas,
@@ -84,13 +90,6 @@ const filterDefaultValues = {
 };
 
 type OperationTab = "crop" | "transform" | "colors" | "filters";
-
-interface CropBoxProps {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-}
 
 export const ImageEditorOverlay: React.FC<ImageEditorOverlayProps> = ({
     open,
@@ -138,126 +137,119 @@ export const ImageEditorOverlay: React.FC<ImageEditorOverlayProps> = ({
 
     const [showControls, setShowControls] = useState(true);
 
-    const [cropBox, setCropBox] = useState<CropBoxProps>({
+    const [cropBox, setCropBox] = useState<CropRect>({
         x: 0,
         y: 0,
         width: 100,
         height: 100,
     });
 
-    const [startX, setStartX] = useState(0);
-    const [startY, setStartY] = useState(0);
-
-    const [beforeGrowthHeight, setBeforeGrowthHeight] = useState(0);
-    const [beforeGrowthWidth, setBeforeGrowthWidth] = useState(0);
-
-    const [isDragging, setIsDragging] = useState(false);
-    const [isGrowing, setIsGrowing] = useState(false);
-
     const cropBoxRef = useRef<HTMLDivElement>(null);
 
-    const getCanvasBoundsOffsets = () => {
-        const canvasBounds = canvasRef.current!.getBoundingClientRect();
-        const parentBounds = parentRef.current!.getBoundingClientRect();
+    /**
+     * The crop gesture in progress, if any.
+     *
+     * Kept in a ref (and not state) since it is only read by the window level
+     * pointer listeners that are attached for the duration of the gesture.
+     */
+    const cropGestureRef = useRef<
+        | {
+              mode: "move" | "resize";
+              pointerId: number;
+              startX: number;
+              startY: number;
+              startBox: CropRect;
+              abort: AbortController;
+          }
+        | undefined
+    >(undefined);
 
-        const offsetX = (parentBounds.width - canvasBounds.width) / 2;
-        const offsetY = (parentBounds.height - canvasBounds.height) / 2;
-
-        return { offsetY, offsetX, canvasBounds, parentBounds };
+    /**
+     * Return the bounds of the displayed (preview) image, relative to the
+     * container in which the crop box is positioned.
+     */
+    const imageBounds = (): CropRect => {
+        const image = canvasRef.current!.getBoundingClientRect();
+        const container = parentRef.current!.getBoundingClientRect();
+        return {
+            x: image.left - container.left,
+            y: image.top - container.top,
+            width: image.width,
+            height: image.height,
+        };
     };
 
-    const handleDragStart: React.MouseEventHandler = (e) => {
-        if (currentTab != "crop") return;
+    const endCropGesture = () => {
+        cropGestureRef.current?.abort.abort();
+        cropGestureRef.current = undefined;
+    };
 
-        const rect = cropBoxRef.current!.getBoundingClientRect();
-        const offsetX = e.pageX - rect.left - rect.width / 2;
-        const offsetY = e.pageY - rect.top - rect.height / 2;
+    // Don't leave dangling window listeners if the editor goes away mid drag.
+    useEffect(() => endCropGesture, []);
 
+    const handleCropPointerDown: React.PointerEventHandler = (e) => {
+        if (currentTab != "crop" || !cropBoxRef.current) return;
+        if (!e.isPrimary || e.button !== 0) return;
+
+        const rect = cropBoxRef.current.getBoundingClientRect();
+
+        // Generous enough to also cover the resize handle, which sits
+        // slightly outside the bottom right corner of the box.
         const cornerThreshold = 20;
+        const isNearBottomRightCorner =
+            Math.abs(e.clientX - rect.right) < cornerThreshold &&
+            Math.abs(e.clientY - rect.bottom) < cornerThreshold;
 
-        const isNearLeftOrRightEdge =
-            e.pageX < rect.left + cornerThreshold ||
-            e.pageX > rect.right - cornerThreshold;
-        const isNearTopOrBottomEdge =
-            e.pageY < rect.top + cornerThreshold ||
-            e.pageY > rect.bottom - cornerThreshold;
+        // Prevent text selection and (on Firefox) native drag and drop, both
+        // of which swallow the subsequent pointer events.
+        e.preventDefault();
+        endCropGesture();
 
-        if (isNearLeftOrRightEdge && isNearTopOrBottomEdge) {
-            setIsGrowing(true);
-            setStartX(e.pageX);
-            setStartY(e.pageY);
-            setBeforeGrowthWidth(cropBox.width);
-            setBeforeGrowthHeight(cropBox.height);
-            return;
-        }
+        const abort = new AbortController();
+        cropGestureRef.current = {
+            mode: isNearBottomRightCorner ? "resize" : "move",
+            pointerId: e.pointerId,
+            // Track the delta from where the pointer actually went down, so
+            // that the box does not jump when the drag begins.
+            startX: e.clientX,
+            startY: e.clientY,
+            startBox: cropBox,
+            abort,
+        };
 
-        setIsDragging(true);
-        setStartX(e.pageX - offsetX);
-        setStartY(e.pageY - offsetY);
-    };
-
-    const handleDrag: React.MouseEventHandler = (e) => {
-        if (!isDragging && !isGrowing) return;
-
-        const dx = e.pageX - startX;
-        const dy = e.pageY - startY;
-
-        const { offsetX, offsetY, canvasBounds } = getCanvasBoundsOffsets();
-
-        if (isGrowing) {
-            setCropBox((prev) => {
-                const newWidth = Math.min(
-                    beforeGrowthWidth + dx,
-                    canvasBounds.width - prev.x + offsetX,
-                );
-                const newHeight = Math.min(
-                    beforeGrowthHeight + dy,
-                    canvasBounds.height - prev.y + offsetY,
-                );
-
-                return { ...prev, width: newWidth, height: newHeight };
-            });
-        } else {
-            setCropBox((prev) => {
-                let newX = prev.x + dx;
-                let newY = prev.y + dy;
-
-                newX = Math.max(
-                    offsetX,
-                    Math.min(newX, offsetX + canvasBounds.width - prev.width),
-                );
-                newY = Math.max(
-                    offsetY,
-                    Math.min(newY, offsetY + canvasBounds.height - prev.height),
-                );
-
-                return { ...prev, x: newX, y: newY };
-            });
-            setStartX(e.pageX);
-            setStartY(e.pageY);
-        }
-    };
-
-    const handleDragEnd: React.MouseEventHandler = () => {
-        setStartX(0);
-        setStartY(0);
-
-        setIsGrowing(false);
-        setIsDragging(false);
+        // Listen on the window (and not on the preview container) so that we
+        // see the pointer being released even if that happens outside the
+        // preview. Otherwise the gesture would remain "stuck", and the crop
+        // box would follow the pointer as it moves towards the "Apply crop"
+        // button in the sidebar.
+        const { signal } = abort;
+        const onMove = (ev: PointerEvent) => {
+            const gesture = cropGestureRef.current;
+            if (ev.pointerId != gesture?.pointerId) return;
+            const dx = ev.clientX - gesture.startX;
+            const dy = ev.clientY - gesture.startY;
+            const bounds = imageBounds();
+            setCropBox(
+                gesture.mode == "resize"
+                    ? resizeCropBox(gesture.startBox, dx, dy, bounds)
+                    : moveCropBox(gesture.startBox, dx, dy, bounds),
+            );
+        };
+        const onEnd = (ev: PointerEvent) => {
+            if (ev.pointerId == cropGestureRef.current?.pointerId)
+                endCropGesture();
+        };
+        window.addEventListener("pointermove", onMove, { signal });
+        window.addEventListener("pointerup", onEnd, { signal });
+        window.addEventListener("pointercancel", onEnd, { signal });
+        window.addEventListener("blur", endCropGesture, { signal });
     };
 
     const resetCropBox = () => {
-        const { offsetX, offsetY, canvasBounds } = getCanvasBoundsOffsets();
-        if (!canvasBounds.width || !canvasBounds.height) return;
-        setCropBox((prev) => {
-            return {
-                ...prev,
-                x: offsetX,
-                y: offsetY,
-                height: canvasBounds.height,
-                width: canvasBounds.width,
-            };
-        });
+        endCropGesture();
+        const bounds = imageBounds();
+        if (!bounds.width || !bounds.height) return;
+        setCropBox(bounds);
     };
 
     const adjustments: EditorAdjustments = {
@@ -472,10 +464,7 @@ export const ImageEditorOverlay: React.FC<ImageEditorOverlayProps> = ({
             setFileURL(sourceURL);
             setTransformationPerformed(false);
             setColoursAdjusted(false);
-            setStartX(0);
-            setStartY(0);
-            setIsDragging(false);
-            setIsGrowing(false);
+            endCropGesture();
         } catch (e) {
             log.error("Error loading canvas", e);
         } finally {
@@ -648,10 +637,11 @@ export const ImageEditorOverlay: React.FC<ImageEditorOverlayProps> = ({
                 )}
                 <Stack
                     direction="row"
-                    onMouseUp={handleDragEnd}
-                    onMouseMove={isDragging ? handleDrag : undefined}
-                    onMouseDown={handleDragStart}
+                    onPointerDown={handleCropPointerDown}
                     sx={{
+                        // Let us handle touch drags ourselves instead of the
+                        // browser treating them as scroll / zoom gestures.
+                        touchAction: currentTab == "crop" ? "none" : undefined,
                         width: "100%",
                         flex: 1,
                         minHeight: 0,
@@ -709,7 +699,6 @@ export const ImageEditorOverlay: React.FC<ImageEditorOverlayProps> = ({
                                 <FreehandCropRegion
                                     cropBox={cropBox}
                                     ref={cropBoxRef}
-                                    setIsDragging={setIsDragging}
                                 />
                             )}
                         </Stack>
@@ -832,7 +821,9 @@ export const ImageEditorOverlay: React.FC<ImageEditorOverlayProps> = ({
                     {currentTab == "crop" && (
                         <CropMenu
                             {...menuProps}
-                            cropBoxRef={cropBoxRef}
+                            getCropFractions={() =>
+                                cropBoxToFractions(cropBox, imageBounds())
+                            }
                             resetCropBox={resetCropBox}
                         />
                     )}
@@ -955,7 +946,15 @@ interface CommonMenuProps {
 }
 
 type CropMenuProps = CommonMenuProps & {
-    cropBoxRef: RefObject<HTMLDivElement | null>;
+    /**
+     * Return the current crop box as [0, 1] fractions of the image.
+     */
+    getCropFractions: () => {
+        left: number;
+        top: number;
+        right: number;
+        bottom: number;
+    };
     resetCropBox: () => void;
 };
 
@@ -964,7 +963,7 @@ const CropMenu: React.FC<CropMenuProps> = ({
     canvasLoading,
     onTransform,
     setCurrentTab,
-    cropBoxRef,
+    getCropFractions,
     resetCropBox,
 }) => (
     <>
@@ -975,21 +974,11 @@ const CropMenu: React.FC<CropMenuProps> = ({
                 startIcon={<CropIcon />}
                 label={t("apply_crop")}
                 onClick={async () => {
-                    const canvas = canvasRef.current;
-                    if (!cropBoxRef.current || !canvas) return;
-                    const { x1, x2, y1, y2 } = getCropRegionArgs(
-                        cropBoxRef.current,
-                        canvas,
-                    );
-                    const clamp = (value: number) =>
-                        Math.max(0, Math.min(1, value));
+                    if (!canvasRef.current) return;
                     if (
                         await onTransform({
                             type: "crop",
-                            left: clamp(x1 / canvas.width),
-                            top: clamp(y1 / canvas.height),
-                            right: clamp(x2 / canvas.width),
-                            bottom: clamp(y2 / canvas.height),
+                            ...getCropFractions(),
                         })
                     ) {
                         resetCropBox();
@@ -1001,33 +990,12 @@ const CropMenu: React.FC<CropMenuProps> = ({
     </>
 );
 
-const getCropRegionArgs = (
-    cropBoxEle: HTMLDivElement,
-    canvasEle: HTMLCanvasElement,
-) => {
-    const cropBoxRect = cropBoxEle.getBoundingClientRect();
-    const canvasRect = canvasEle.getBoundingClientRect();
-
-    const displayScale = canvasEle.width / canvasRect.width;
-
-    const x1 = (cropBoxRect.left - canvasRect.left) * displayScale;
-    const y1 = (cropBoxRect.top - canvasRect.top) * displayScale;
-    const x2 = x1 + cropBoxRect.width * displayScale;
-    const y2 = y1 + cropBoxRect.height * displayScale;
-
-    return { x1, x2, y1, y2 };
-};
-
 interface FreehandCropRegionProps {
-    cropBox: CropBoxProps;
-    setIsDragging: (v: boolean) => void;
+    cropBox: CropRect;
 }
 
 const FreehandCropRegion = forwardRef(
-    (
-        { cropBox, setIsDragging }: FreehandCropRegionProps,
-        ref: Ref<HTMLDivElement>,
-    ) => {
+    ({ cropBox }: FreehandCropRegionProps, ref: Ref<HTMLDivElement>) => {
         return (
             <>
                 <CropOverlayRegionTemplate
@@ -1070,6 +1038,8 @@ const FreehandCropRegion = forwardRef(
                         width: `${cropBox.width}px`,
                         height: `${cropBox.height}px`,
                         border: "1px solid white",
+                        boxSizing: "border-box",
+                        cursor: "move",
                         gridTemplateColumns: "1fr 1fr 1fr",
                         gridTemplateRows: "1fr 1fr 1fr",
                         gap: "0px",
@@ -1099,10 +1069,6 @@ const FreehandCropRegion = forwardRef(
                             right: "-5px",
                             bottom: "-5px",
                             cursor: "se-resize",
-                        }}
-                        onMouseDown={(e) => {
-                            e.preventDefault();
-                            setIsDragging(true);
                         }}
                     ></Box>
                 </div>
