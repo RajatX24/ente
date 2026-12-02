@@ -1,3 +1,4 @@
+import { useCleanupEscape } from "@/components/gallery/navigation/use-cleanup-escape";
 import {
     deleteSelectedLargeFiles,
     findLargeFiles,
@@ -50,6 +51,11 @@ export function LargeFilesView({ onRemoteFilesPull }: LargeFilesViewProps) {
         largeFilesReducer,
         largeFilesInitialState,
     );
+
+    // Keep the screen open while files are being removed, so a stray Escape
+    // does not hide the progress or the outcome.
+    useCleanupEscape(state.deleteProgress === undefined);
+
     const [openFileViewer, setOpenFileViewer] = useState(false);
     const [currentIndex, setCurrentIndex] = useState(0);
 

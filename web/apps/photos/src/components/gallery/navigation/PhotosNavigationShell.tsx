@@ -49,6 +49,7 @@ import {
 import type { GallerySectionPresentation } from "./GallerySectionLayout";
 import { NavigationSlide } from "./NavigationSlide";
 import { usePhotosNavigation } from "./PhotosNavigationContext";
+import { gallerySettingsButtonID } from "./use-cleanup-escape";
 
 interface PhotosNavigationShellProps {
     onUpload: () => void;
@@ -412,6 +413,7 @@ const NormalNavigationRail = ({
         <Box sx={{ flex: 1 }} />
         <Tooltip title={t("settings")} placement="right" disableInteractive>
             <FocusVisibleButton
+                id={gallerySettingsButtonID}
                 color="secondary"
                 aria-label={t("settings")}
                 aria-haspopup="dialog"
